@@ -414,7 +414,7 @@ export function App() {
       <header className="border-b border-slate-200 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <img src="/logo.png" alt="Nihongo Mock Test logo" className="h-9 w-9 rounded-full object-cover shadow-sm" />
+            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Nihongo Mock Test logo" className="h-9 w-9 rounded-full object-cover shadow-sm" />
             <div>
               <div className="text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">{isHostApp ? 'Nihongo Host Panel' : 'Nihongo Mock Test'}</div>
               <div className="text-[10px] font-medium text-slate-500">{isHostApp ? 'Admin • Results • Updates' : 'NAT-TEST & JLPT Exam System'}</div>

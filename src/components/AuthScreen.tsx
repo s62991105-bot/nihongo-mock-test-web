@@ -142,7 +142,7 @@ export function AuthScreen({ onAuthenticated, onCloudConnected }: AuthScreenProp
   return (
     <div className="mx-auto flex min-h-[82vh] max-w-md flex-col justify-center py-6">
       <div className="mb-5 text-center">
-        <img src="/logo.png" alt="Nihongo Mock Test logo" className="mx-auto h-20 w-20 rounded-full object-cover shadow-md" />
+        <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Nihongo Mock Test logo" className="mx-auto h-20 w-20 rounded-full object-cover shadow-md" />
         <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-slate-900">{isHostApp ? 'Nihongo Host Panel' : 'Nihongo Mock Test'}</h1>
         <p className="mt-1 text-xs text-slate-500">{isHostApp ? 'Host/Admin secure login' : 'NAT-TEST & JLPT Exam Portal • Secure Login'}</p>
       </div>
