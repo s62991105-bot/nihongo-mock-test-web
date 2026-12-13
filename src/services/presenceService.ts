@@ -9,11 +9,14 @@ export type PresenceInfo = {
 };
 
 type Listener = (onlineIds: Set<string>) => void;
+type TimeListener = (userTimes: Map<string, number>) => void;
 
 let channel: RealtimeChannel | null = null;
 let trackedUserId: string | null = null;
 let onlineIds = new Set<string>();
+let onlineUserTimes = new Map<string, number>();
 const listeners = new Set<Listener>();
+const timeListeners = new Set<TimeListener>();
 let heartbeat: number | null = null;
 
 function emit() {
@@ -21,11 +24,19 @@ function emit() {
   for (const fn of listeners) fn(snap);
 }
 
+function emitTimes() {
+  const snap = new Map(onlineUserTimes);
+  for (const fn of timeListeners) fn(snap);
+}
+
 function syncFromState() {
   const next = new Set<string>();
+  const nextTimes = new Map<string, number>();
   if (!channel) {
     onlineIds = next;
+    onlineUserTimes = nextTimes;
     emit();
+    emitTimes();
     return;
   }
   const state = channel.presenceState() as Record<string, Array<Record<string, unknown>>>;
@@ -33,17 +44,27 @@ function syncFromState() {
     const entries = state[key] || [];
     for (const e of entries) {
       const id = typeof e.user_id === 'string' ? e.user_id : '';
-      if (id) next.add(id);
+      if (id) {
+        next.add(id);
+        const at = typeof e.at === 'number' ? e.at : Date.now();
+        nextTimes.set(id, at);
+      }
     }
     // some setups key by presence key
     if (key) next.add(String(key));
   }
   onlineIds = next;
+  onlineUserTimes = nextTimes;
   emit();
+  emitTimes();
 }
 
 export function getOnlineUserIds(): Set<string> {
   return new Set(onlineIds);
+}
+
+export function getOnlineUserTimes(): Map<string, number> {
+  return new Map(onlineUserTimes);
 }
 
 export function subscribePresence(listener: Listener): () => void {
@@ -51,6 +72,14 @@ export function subscribePresence(listener: Listener): () => void {
   listener(getOnlineUserIds());
   return () => {
     listeners.delete(listener);
+  };
+}
+
+export function subscribePresenceTimes(listener: TimeListener): () => void {
+  timeListeners.add(listener);
+  listener(getOnlineUserTimes());
+  return () => {
+    timeListeners.delete(listener);
   };
 }
 

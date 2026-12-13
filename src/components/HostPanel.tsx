@@ -97,7 +97,7 @@ import {
   pushHostEvent,
   subscribeHostEvents,
 } from '../services/notifications';
-import { subscribePresence } from '../services/presenceService';
+import { subscribePresence, subscribePresenceTimes } from '../services/presenceService';
 import { N5_CATEGORIES } from '../types/exam';
 import type {
   Exam,
@@ -109,6 +109,17 @@ import type {
 } from '../types/exam';
 import { compressImageFile, fileToDataUrl } from '../utils/scoring';
 import { saveOrShareCsv } from '../utils/saveCsv';
+
+function formatLastSeen(ts: number): string {
+  const sec = Math.floor((Date.now() - ts) / 1000);
+  if (sec < 60) return 'just now';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} min ago`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h} hr ago`;
+  const d = Math.floor(h / 24);
+  return `${d} day ago`;
+}
 
 interface HostPanelProps {
   me: StudentProfile;
@@ -374,7 +385,8 @@ function TherapyPanel() {
 
   useEffect(() => {
     let active = true;
-    (async () => {
+    let timer: number | null = null;
+    const refresh = async () => {
       const all = await loadAllTherapyAnswers().catch(() => []);
       if (!active) return;
       const counts = countAnswersPerQuestion(
@@ -383,9 +395,12 @@ function TherapyPanel() {
       );
       setAnswerCounts(counts);
       setAnswersLoaded(true);
-    })();
+    };
+    void refresh();
+    timer = window.setInterval(() => void refresh(), 30000);
     return () => {
       active = false;
+      if (timer) window.clearInterval(timer);
     };
   }, [data.questions.map((q) => q.id).join(',')]);
 
@@ -845,8 +860,10 @@ export function HostPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState('');
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
+  const [onlineUserTimes, setOnlineUserTimes] = useState<Map<string, number>>(new Map());
 
   useEffect(() => subscribePresence(setOnlineUserIds), []);
+  useEffect(() => subscribePresenceTimes(setOnlineUserTimes), []);
 
   // Students filters
   const [studentQuery, setStudentQuery] = useState('');
@@ -1839,6 +1856,12 @@ export function HostPanel({
                   ? Math.max(...stuAttempts.map((a) => a.totalScore))
                   : null;
               const isActiveNow = onlineUserIds.has(stu.id);
+              const lastSeenMs = onlineUserTimes.get(stu.id);
+              const lastActiveText = isActiveNow
+                ? 'Active now'
+                : lastSeenMs
+                  ? `Last seen ${formatLastSeen(lastSeenMs)}`
+                  : 'Never seen';
               return (
                 <div
                   key={stu.id}
@@ -1870,7 +1893,7 @@ export function HostPanel({
                         </div>
                         <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${isActiveNow ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}`}>
                           <span className={`h-1.5 w-1.5 rounded-full ${isActiveNow ? 'bg-emerald-500' : 'bg-red-500'}`} />
-                          {isActiveNow ? 'Active' : 'Offline'}
+                          {isActiveNow ? 'Active now' : lastActiveText}
                         </span>
                       </div>
                       <div className="font-mono text-[11px] font-semibold text-red-600">
