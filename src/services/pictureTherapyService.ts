@@ -191,3 +191,114 @@ export function therapyCorrectIndex(data: PictureTherapyData, index: number): nu
   if (!q) return 0;
   return Math.min(2, Math.max(0, q.correctIndex));
 }
+
+// ---------------------------------------------------------------------------
+// Per-student answer tracking for Picture Therapy
+//
+// Each student writes only their own file:
+//   therapy/answers/{studentId}.json
+//   { "<questionId>": { answerIndex: number, answeredAt: string }, ... }
+// Host lists the folder and aggregates counts per question.
+// ---------------------------------------------------------------------------
+
+export interface TherapyAnswerRecord {
+  answerIndex: number;
+  answeredAt: string;
+}
+
+export interface TherapyAnswerFile {
+  studentId: string;
+  answers: Record<string, TherapyAnswerRecord>;
+}
+
+const ANSWER_FOLDER = 'therapy/answers';
+
+export function studentAnswerPath(studentId: string): string {
+  return `${ANSWER_FOLDER}/${studentId}.json`;
+}
+
+export async function saveTherapyAnswer(
+  studentId: string,
+  questionId: string,
+  answerIndex: number
+): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return false;
+  try {
+    // Load existing answers for this student.
+    const existing = await loadTherapyAnswers(studentId);
+    const answers: Record<string, TherapyAnswerRecord> = { ...existing };
+    answers[questionId] = {
+      answerIndex,
+      answeredAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(answers)], { type: 'application/octet-stream' });
+    const { error } = await supabase.storage
+      .from(BUCKET)
+      .upload(studentAnswerPath(studentId), blob, {
+        contentType: 'application/octet-stream',
+        cacheControl: '30',
+        upsert: true,
+      });
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadTherapyAnswers(studentId: string): Promise<Record<string, TherapyAnswerRecord>> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return {};
+  try {
+    const { data } = supabase.storage.from(BUCKET).getPublicUrl(studentAnswerPath(studentId));
+    if (!data?.publicUrl) return {};
+    const response = await fetch(`${data.publicUrl}?v=${Date.now()}`, { cache: 'no-store' });
+    if (!response.ok) return {};
+    return (await response.json()) as Record<string, TherapyAnswerRecord>;
+  } catch {
+    return {};
+  }
+}
+
+export async function listTherapyAnswerStudentIds(): Promise<string[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+  try {
+    const { data } = await supabase.storage.from(BUCKET).list(ANSWER_FOLDER, {
+      limit: 1000,
+      sortBy: { column: 'name', order: 'asc' },
+    });
+    if (!data) return [];
+    return data
+      .filter((f) => f.name.endsWith('.json'))
+      .map((f) => f.name.replace('.json', ''));
+  } catch {
+    return [];
+  }
+}
+
+export async function loadAllTherapyAnswers(): Promise<TherapyAnswerFile[]> {
+  const studentIds = await listTherapyAnswerStudentIds();
+  const files: TherapyAnswerFile[] = [];
+  for (const studentId of studentIds) {
+    const answers = await loadTherapyAnswers(studentId);
+    if (answers && Object.keys(answers).length > 0) {
+      files.push({ studentId, answers });
+    }
+  }
+  return files;
+}
+
+export function countAnswersPerQuestion(
+  allAnswers: TherapyAnswerFile[],
+  questionIds: string[]
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const qid of questionIds) counts[qid] = 0;
+  for (const file of allAnswers) {
+    for (const qid of Object.keys(file.answers)) {
+      if (counts[qid] !== undefined) counts[qid] += 1;
+    }
+  }
+  return counts;
+}

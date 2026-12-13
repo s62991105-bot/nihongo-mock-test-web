@@ -84,6 +84,8 @@ import {
   newTherapyQuestion,
   savePictureTherapy,
   uploadTherapyImage,
+  countAnswersPerQuestion,
+  loadAllTherapyAnswers,
   type PictureTherapyData,
   type TherapyQuestion,
 } from '../services/pictureTherapyService';
@@ -353,6 +355,8 @@ function TherapyPanel() {
   const [editing, setEditing] = useState<TherapyQuestion | null>(null);
   const [editingIsNew, setEditingIsNew] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [answerCounts, setAnswerCounts] = useState<Record<string, number>>({});
+  const [answersLoaded, setAnswersLoaded] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -367,6 +371,23 @@ function TherapyPanel() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const all = await loadAllTherapyAnswers().catch(() => []);
+      if (!active) return;
+      const counts = countAnswersPerQuestion(
+        all,
+        data.questions.map((q) => q.id)
+      );
+      setAnswerCounts(counts);
+      setAnswersLoaded(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [data.questions.map((q) => q.id).join(',')]);
 
   const persist = async (next: PictureTherapyData, message: string) => {
     setData(next);
@@ -504,6 +525,23 @@ function TherapyPanel() {
           className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700"
         >
           <Plus className="h-3.5 w-3.5" /> নতুন প্রশ্ন
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAnswersLoaded(false);
+            void loadAllTherapyAnswers().then((all) => {
+              const counts = countAnswersPerQuestion(
+                all,
+                data.questions.map((q) => q.id)
+              );
+              setAnswerCounts(counts);
+              setAnswersLoaded(true);
+            });
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+        >
+          <RefreshCw className="h-3.5 w-3.5" /> জবাব রিফ্রেশ
         </button>
       </div>
 
@@ -698,6 +736,13 @@ function TherapyPanel() {
                       <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
                         #{questionIndex + 1}
                       </span>
+                      {answersLoaded && answerCounts[question.id] > 0 && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700"
+                        >
+                          <Users className="h-3 w-3" /> উত্তর দিয়েছে {answerCounts[question.id]}
+                        </span>
+                      )}
                       {isCurrent && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                           <Eye className="h-3 w-3" /> এখন দেখাচ্ছে

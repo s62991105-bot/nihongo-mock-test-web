@@ -3,8 +3,10 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   currentTherapyIndex,
   loadPictureTherapy,
+  saveTherapyAnswer,
   type PictureTherapyData,
 } from '../services/pictureTherapyService';
+import { getSessionUser } from '../services/dataService';
 
 export function PictureTherapyCard() {
   const [data, setData] = useState<PictureTherapyData | null>(null);
@@ -86,6 +88,17 @@ export function PictureTherapyCard() {
   const correct = Math.min(2, Math.max(0, question.correctIndex));
   const answered = selected !== null;
 
+  const student = getSessionUser();
+  const studentId = student?.id ?? '';
+
+  // Save the answer when the student picks an option.
+  const handleSelect = async (optionIndex: number) => {
+    setSelected(optionIndex);
+    if (studentId && question) {
+      void saveTherapyAnswer(studentId, question.id, optionIndex);
+    }
+  };
+
   return (
     <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -152,7 +165,7 @@ export function PictureTherapyCard() {
               key={`${question.id}-${optionIndex}`}
               type="button"
               disabled={answered}
-              onClick={() => setSelected(optionIndex)}
+              onClick={() => handleSelect(optionIndex)}
               className={`flex items-center gap-2 rounded-xl border px-3 py-3 text-left text-xs font-semibold transition ${tone} disabled:cursor-default`}
             >
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[11px] font-extrabold text-slate-700">
