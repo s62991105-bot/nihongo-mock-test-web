@@ -122,6 +122,8 @@ export function App() {
   }, []);
 
   const checkForUpdate = useCallback(async () => {
+    // Only native Android checks for APK updates; the website must not show the update popup.
+    if (!isNativeAndroid()) return;
     const rel = await (isHostApp ? fetchLatestHostRelease() : fetchLatestRelease()).catch(
       () => null
     );
@@ -346,6 +348,7 @@ export function App() {
   const cloudEnabled = isCloudModeEnabled();
   const mustUpdate = latestRelease?.forceUpdate && latestRelease.versionCode > appVersion.code;
   const showUpdate =
+    isNativeAndroid() &&
     !!latestRelease &&
     latestRelease.versionCode > appVersion.code &&
     (!dismissedUpdate || mustUpdate);
