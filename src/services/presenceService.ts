@@ -43,7 +43,7 @@ function syncFromState() {
   for (const key of Object.keys(state)) {
     const entries = state[key] || [];
     for (const e of entries) {
-      const id = typeof e.user_id === 'string' ? e.user_id : '';
+      const id = typeof e.userId === 'string' ? e.userId : typeof e.user_id === 'string' ? e.user_id : '';
       if (id) {
         next.add(id);
         const at = typeof e.at === 'number' ? e.at : Date.now();

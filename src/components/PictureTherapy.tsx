@@ -3,8 +3,10 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   currentTherapyIndex,
   loadPictureTherapy,
+  loadTherapyAnswers,
   saveTherapyAnswer,
   type PictureTherapyData,
+  type TherapyAnswerRecord,
 } from '../services/pictureTherapyService';
 import { getSessionUser } from '../services/dataService';
 
@@ -15,6 +17,10 @@ export function PictureTherapyCard() {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [zoom, setZoom] = useState(false);
+  const [myAnswers, setMyAnswers] = useState<Record<string, number>>({});
+
+  const student = getSessionUser();
+  const studentId = student?.id ?? '';
 
   // Load + poll so the host's changes reach students without a reload.
   useEffect(() => {
@@ -33,6 +39,24 @@ export function PictureTherapyCard() {
     };
   }, []);
 
+  // Load this student's previous answers so each question can be answered only once.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      if (!studentId) return;
+      const answers = await loadTherapyAnswers(studentId).catch(() => ({}));
+      if (!active) return;
+      const indexes: Record<string, number> = {};
+      for (const [qid, rec] of Object.entries(answers as Record<string, TherapyAnswerRecord>)) {
+        indexes[qid] = rec.answerIndex;
+      }
+      setMyAnswers(indexes);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [studentId]);
+
   // Tick while automatic rotation is enabled.
   useEffect(() => {
     if (!data || data.autoAdvanceSeconds <= 0) return;
@@ -48,15 +72,33 @@ export function PictureTherapyCard() {
   const index = count > 0 ? (baseIndex + offset + count) % count : -1;
   const question = index >= 0 && data ? data.questions[index] : null;
 
-  // Reset local browsing + answer when the pinned question changes.
+  // Reset browsing offset when the pinned question changes.
   useEffect(() => {
     setOffset(0);
   }, [data?.activeQuestionId, data?.activeSince]);
 
-  // Clear the answer whenever a different question is shown.
+  // Restore previous answer when returning to an already-answered question.
   useEffect(() => {
-    setSelected(null);
-  }, [question?.id]);
+    if (question && myAnswers[question.id] !== undefined) {
+      setSelected(myAnswers[question.id]);
+    } else if (question) {
+      setSelected(null);
+    }
+  }, [question?.id, myAnswers]);
+
+  const alreadyAnswered = question ? myAnswers[question.id] !== undefined : false;
+  const correct = Math.min(2, Math.max(0, question?.correctIndex ?? 0));
+  const answered = selected !== null || alreadyAnswered;
+
+  // Save the answer when the student picks an option (only if not already answered).
+  const handleSelect = async (optionIndex: number) => {
+    if (alreadyAnswered) return;
+    setSelected(optionIndex);
+    if (studentId && question) {
+      void saveTherapyAnswer(studentId, question.id, optionIndex);
+      setMyAnswers((prev) => ({ ...prev, [question.id]: optionIndex }));
+    }
+  };
 
   if (loading) {
     return (
@@ -84,20 +126,6 @@ export function PictureTherapyCard() {
   }
 
   if (!question) return null;
-
-  const correct = Math.min(2, Math.max(0, question.correctIndex));
-  const answered = selected !== null;
-
-  const student = getSessionUser();
-  const studentId = student?.id ?? '';
-
-  // Save the answer when the student picks an option.
-  const handleSelect = async (optionIndex: number) => {
-    setSelected(optionIndex);
-    if (studentId && question) {
-      void saveTherapyAnswer(studentId, question.id, optionIndex);
-    }
-  };
 
   return (
     <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">

@@ -228,6 +228,8 @@ export async function saveTherapyAnswer(
     // Load existing answers for this student.
     const existing = await loadTherapyAnswers(studentId);
     const answers: Record<string, TherapyAnswerRecord> = { ...existing };
+    // Do not overwrite if already answered (one answer per question).
+    if (answers[questionId]) return true;
     answers[questionId] = {
       answerIndex,
       answeredAt: new Date().toISOString(),
