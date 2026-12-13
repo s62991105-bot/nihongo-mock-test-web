@@ -1,4 +1,6 @@
 import {
+  ArrowDown,
+  ArrowUp,
   Award,
   Bell,
   BookOpen,
@@ -38,6 +40,7 @@ import {
   deleteExam,
   deleteQuestion,
   encodeCloudCode,
+  fetchLatestRelease,
   getLastSyncAt,
   isCloudModeEnabled,
   saveExam,
@@ -49,6 +52,7 @@ import {
   listAppReleases,
   listPaymentsAdmin,
   publishAppRelease,
+  publishHostRelease,
   setPaymentStatus,
   uploadAppApk,
   saveHostSettingsCloud,
@@ -75,6 +79,15 @@ import {
   type DailyLevel,
 } from '../services/dailyService';
 import {
+  emptyTherapyData,
+  loadPictureTherapy,
+  newTherapyQuestion,
+  savePictureTherapy,
+  uploadTherapyImage,
+  type PictureTherapyData,
+  type TherapyQuestion,
+} from '../services/pictureTherapyService';
+import {
   clearHostEvents,
   getHostEvents,
   getUnreadCount,
@@ -82,6 +95,7 @@ import {
   pushHostEvent,
   subscribeHostEvents,
 } from '../services/notifications';
+import { subscribePresence } from '../services/presenceService';
 import { N5_CATEGORIES } from '../types/exam';
 import type {
   Exam,
@@ -111,7 +125,7 @@ interface HostPanelProps {
   onExitHost: () => void;
 }
 
-type HostTab = 'overview' | 'students' | 'results' | 'exams' | 'daily' | 'payments' | 'notifications' | 'chat' | 'settings';
+type HostTab = 'overview' | 'students' | 'results' | 'exams' | 'daily' | 'therapy' | 'payments' | 'notifications' | 'chat' | 'settings';
 
 function DailyPanel({ exams }: { exams: Exam[] }) {
   const [level, setLevel] = useState<DailyLevel>('n5');
@@ -331,6 +345,441 @@ function DailyPanel({ exams }: { exams: Exam[] }) {
   );
 }
 
+function TherapyPanel() {
+  const [data, setData] = useState<PictureTherapyData>(() => emptyTherapyData());
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState('');
+  const [editing, setEditing] = useState<TherapyQuestion | null>(null);
+  const [editingIsNew, setEditingIsNew] = useState(false);
+  const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      setLoading(true);
+      const stored = await loadPictureTherapy().catch(() => null);
+      if (!active) return;
+      setData(stored ?? emptyTherapyData());
+      setLoading(false);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persist = async (next: PictureTherapyData, message: string) => {
+    setData(next);
+    setSaving(true);
+    setStatus('');
+    try {
+      const ok = await savePictureTherapy(next);
+      setStatus(ok ? message : 'সেভ করা যায়নি। আবার চেষ্টা করুন।');
+      return ok;
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'সেভ করা যায়নি।');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const startNew = () => {
+    setEditing(newTherapyQuestion());
+    setEditingIsNew(true);
+    setStatus('');
+  };
+
+  const startEdit = (question: TherapyQuestion) => {
+    setEditing({ ...question, options: [...question.options] as [string, string, string] });
+    setEditingIsNew(false);
+    setStatus('');
+  };
+
+  const cancelEdit = () => {
+    setEditing(null);
+    setEditingIsNew(false);
+  };
+
+  const handleImageUpload = async (file: File) => {
+    if (!editing) return;
+    setUploading(true);
+    setStatus('');
+    try {
+      const compressed = await compressImageFile(file, 1000, 0.82);
+      const url = await uploadTherapyImage(compressed);
+      setEditing({ ...editing, imageUrl: url });
+      setStatus('ছবি আপলোড হয়েছে ✓ এখন নিচের Save Question চাপুন।');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'ছবি আপলোড করা যায়নি।');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const saveEditing = async () => {
+    if (!editing) return;
+    const cleanOptions = editing.options.map((option) => option.trim()) as [string, string, string];
+    if (!cleanOptions[0] || !cleanOptions[1] || !cleanOptions[2]) {
+      setStatus('তিনটি অপশনই পূরণ করুন।');
+      return;
+    }
+    const nextQuestion: TherapyQuestion = {
+      ...editing,
+      prompt: editing.prompt.trim(),
+      options: cleanOptions,
+      correctIndex: Math.min(2, Math.max(0, editing.correctIndex)),
+    };
+    const questions = editingIsNew
+      ? [...data.questions, nextQuestion]
+      : data.questions.map((q) => (q.id === nextQuestion.id ? nextQuestion : q));
+    const next: PictureTherapyData = {
+      ...data,
+      questions,
+      activeQuestionId:
+        data.activeQuestionId ?? (editingIsNew ? nextQuestion.id : data.activeQuestionId),
+      activeSince: editingIsNew && !data.activeQuestionId ? new Date().toISOString() : data.activeSince,
+    };
+    const ok = await persist(next, editingIsNew ? 'নতুন প্রশ্ন যোগ হয়েছে ✓' : 'প্রশ্ন আপডেট হয়েছে ✓');
+    if (ok) cancelEdit();
+  };
+
+  const removeQuestion = async (id: string) => {
+    if (!window.confirm('এই প্রশ্নটি মুছে ফেলবেন?')) return;
+    const questions = data.questions.filter((q) => q.id !== id);
+    await persist(
+      {
+        ...data,
+        questions,
+        activeQuestionId: data.activeQuestionId === id ? (questions[0]?.id ?? null) : data.activeQuestionId,
+        activeSince: data.activeQuestionId === id ? new Date().toISOString() : data.activeSince,
+      },
+      'প্রশ্ন মুছে ফেলা হয়েছে।'
+    );
+  };
+
+  const moveQuestion = async (id: string, direction: -1 | 1) => {
+    const index = data.questions.findIndex((q) => q.id === id);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= data.questions.length) return;
+    const questions = [...data.questions];
+    [questions[index], questions[target]] = [questions[target], questions[index]];
+    await persist({ ...data, questions }, 'ক্রম পরিবর্তন হয়েছে ✓');
+  };
+
+  const showNow = async (id: string) => {
+    await persist(
+      { ...data, activeQuestionId: id, activeSince: new Date().toISOString() },
+      'এখন এই প্রশ্নটি শিক্ষার্থীরা দেখবে ✓'
+    );
+  };
+
+  const saveSettings = async () => {
+    await persist(data, 'Picture Therapy সেভ হয়েছে ✓');
+  };
+
+  if (loading) {
+    return (
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500 shadow-sm">
+        Picture Therapy লোড হচ্ছে…
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <span className="rounded-xl bg-red-50 p-2 text-red-600">
+          <ImageIcon className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-extrabold text-slate-900">JFT A2 Basic • Picture Therapy</h3>
+          <p className="text-[11px] text-slate-500">
+            Student Home-এ ছবি + ৩টি অপশন দেখাবে। নির্দিষ্ট সময় পর পর প্রশ্ন নিজে থেকেই পরিবর্তন হবে।
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={startNew}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700"
+        >
+          <Plus className="h-3.5 w-3.5" /> নতুন প্রশ্ন
+        </button>
+      </div>
+
+      <div className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-3">
+        <label className="block sm:col-span-2">
+          <span className="mb-1 block text-[11px] font-semibold text-slate-700">শিরোনাম</span>
+          <input
+            value={data.title}
+            onChange={(event) => setData({ ...data, title: event.target.value })}
+            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+            কত সেকেন্ড পর পর প্রশ্ন পরিবর্তন হবে
+          </span>
+          <input
+            type="number"
+            min={0}
+            max={600}
+            value={data.autoAdvanceSeconds}
+            onChange={(event) =>
+              setData({ ...data, autoAdvanceSeconds: Math.max(0, Number(event.target.value) || 0) })
+            }
+            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+          />
+          <span className="mt-1 block text-[10px] text-slate-500">০ দিলে নিজে থেকে পরিবর্তন হবে না।</span>
+        </label>
+        <div className="sm:col-span-3">
+          <button
+            type="button"
+            onClick={() => void saveSettings()}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:bg-slate-300"
+          >
+            <Save className="h-3.5 w-3.5" /> {saving ? 'Saving…' : 'Save Settings'}
+          </button>
+        </div>
+      </div>
+
+      {editing && (
+        <div className="space-y-3 rounded-2xl border-2 border-red-200 bg-white p-4 shadow-sm">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-extrabold text-slate-900">
+              {editingIsNew ? 'নতুন প্রশ্ন' : 'প্রশ্ন এডিট'}
+            </h4>
+            <button
+              type="button"
+              onClick={cancelEdit}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <span className="mb-1 block text-[11px] font-semibold text-slate-700">ছবি</span>
+              <div className="flex h-36 items-center justify-center overflow-hidden rounded-xl border border-dashed border-slate-300 bg-slate-50">
+                {editing.imageUrl ? (
+                  <img src={editing.imageUrl} alt="preview" className="max-h-36 w-full object-contain" />
+                ) : (
+                  <span className="text-[11px] text-slate-400">কোনো ছবি নেই</span>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
+                  <Upload className="h-3.5 w-3.5" />
+                  {uploading ? 'Uploading…' : 'Upload Image'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={uploading}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void handleImageUpload(file);
+                      event.currentTarget.value = '';
+                    }}
+                  />
+                </label>
+                {editing.imageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setEditing({ ...editing, imageUrl: '' })}
+                    className="rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              <input
+                value={editing.imageUrl}
+                onChange={(event) => setEditing({ ...editing, imageUrl: event.target.value })}
+                placeholder="অথবা ছবির URL পেস্ট করুন"
+                className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-1.5 text-[11px]"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="block">
+                <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                  প্রশ্ন / নির্দেশনা (ঐচ্ছিক)
+                </span>
+                <input
+                  value={editing.prompt}
+                  onChange={(event) => setEditing({ ...editing, prompt: event.target.value })}
+                  placeholder="যেমন: これは何ですか。"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-jp text-xs"
+                />
+              </label>
+              {editing.options.map((option, optionIndex) => (
+                <div key={optionIndex} className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="therapy-correct"
+                    checked={editing.correctIndex === optionIndex}
+                    onChange={() => setEditing({ ...editing, correctIndex: optionIndex })}
+                    title="সঠিক উত্তর"
+                    className="h-4 w-4 accent-emerald-600"
+                  />
+                  <input
+                    value={option}
+                    onChange={(event) => {
+                      const options = [...editing.options] as [string, string, string];
+                      options[optionIndex] = event.target.value;
+                      setEditing({ ...editing, options });
+                    }}
+                    placeholder={`অপশন ${optionIndex + 1}`}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-jp text-xs"
+                  />
+                </div>
+              ))}
+              <p className="text-[10px] text-slate-500">
+                সবচেয়ে বামের রেডিও বাটনে সঠিক উত্তরটি বেছে নিন।
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void saveEditing()}
+              disabled={saving || uploading}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:bg-slate-300"
+            >
+              <Save className="h-3.5 w-3.5" /> Save Question
+            </button>
+            <button
+              type="button"
+              onClick={cancelEdit}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {data.questions.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+          এখনো কোনো প্রশ্ন নেই। উপরের “নতুন প্রশ্ন” বাটনে চাপ দিয়ে ছবি + ৩টি অপশন যোগ করুন।
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {data.questions.map((question, questionIndex) => {
+            const isCurrent =
+              (data.activeQuestionId ?? data.questions[0]?.id) === question.id;
+            return (
+              <div
+                key={question.id}
+                className={`rounded-2xl border bg-white p-4 shadow-sm ${
+                  isCurrent ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-slate-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-start gap-3">
+                  <div className="h-20 w-24 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                    {question.imageUrl ? (
+                      <img
+                        src={question.imageUrl}
+                        alt={question.prompt || 'therapy'}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-slate-300">
+                        <ImageIcon className="h-5 w-5" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        #{questionIndex + 1}
+                      </span>
+                      {isCurrent && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                          <Eye className="h-3 w-3" /> এখন দেখাচ্ছে
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 font-jp text-xs font-bold text-slate-900">
+                      {question.prompt || '—'}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {question.options.map((option, optionIndex) => (
+                        <span
+                          key={optionIndex}
+                          className={`rounded px-1.5 py-0.5 font-jp text-[11px] ${
+                            optionIndex === question.correctIndex
+                              ? 'bg-emerald-50 font-bold text-emerald-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {optionIndex + 1}. {option}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={questionIndex === 0}
+                      onClick={() => void moveQuestion(question.id, -1)}
+                      className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
+                      title="উপরে"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={questionIndex === data.questions.length - 1}
+                      onClick={() => void moveQuestion(question.id, 1)}
+                      className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 disabled:opacity-30"
+                      title="নিচে"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void showNow(question.id)}
+                      disabled={isCurrent || saving}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> এখন দেখাও
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startEdit(question)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void removeQuestion(question.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1.5 text-[11px] font-semibold text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {status && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+          {status}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function HostPanel({
   me,
   students,
@@ -350,6 +799,9 @@ export function HostPanel({
   const [tab, setTab] = useState<HostTab>('overview');
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState('');
+  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => subscribePresence(setOnlineUserIds), []);
 
   // Students filters
   const [studentQuery, setStudentQuery] = useState('');
@@ -370,6 +822,7 @@ export function HostPanel({
   const [settingsDraft, setSettingsDraft] = useState<HostSettings>(hostSettings);
 
   const [releases, setReleases] = useState<AppRelease[]>([]);
+  const [relTarget, setRelTarget] = useState<'student' | 'host'>('student');
   const [relVersionCode, setRelVersionCode] = useState(String(getAppVersion().code + 1));
   const [relVersionName, setRelVersionName] = useState('');
   const [relApkUrl, setRelApkUrl] = useState('');
@@ -389,6 +842,19 @@ export function HostPanel({
       void listAppReleases().then(setReleases).catch(() => {});
     }
   }, [tab]);
+
+  // Keep the "next version code" sensible for the selected app target.
+  useEffect(() => {
+    if (tab !== 'settings') return;
+    if (relTarget === 'host') {
+      setRelVersionCode(String(getAppVersion().code + 1));
+      return;
+    }
+    void (async () => {
+      const latest = await fetchLatestRelease().catch(() => null);
+      setRelVersionCode(String((latest?.versionCode ?? getAppVersion().code) + 1));
+    })();
+  }, [tab, relTarget]);
 
   // Always poll payments while Host Panel is open (so approvals show even without opening Settings).
   useEffect(() => {
@@ -532,6 +998,19 @@ export function HostPanel({
     if (!relApkUrl.trim()) { alert('APK download URL is required.'); return; }
     setPublishingRelease(true);
     try {
+      if (relTarget === 'host') {
+        await publishHostRelease({
+          versionCode,
+          versionName: relVersionName.trim(),
+          apkUrl: relApkUrl.trim(),
+          releaseNotes: relNotes.trim(),
+          forceUpdate: relForce,
+        });
+        setRelNotes('');
+        setRelVersionCode(String(versionCode + 1));
+        alert('Host update published. The Host Panel app will show the update message on next open.');
+        return;
+      }
       await publishAppRelease({
         versionCode,
         versionName: relVersionName.trim(),
@@ -1042,6 +1521,9 @@ export function HostPanel({
             <span className="rounded-md bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider">
               Host Panel
             </span>
+            <span className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-slate-200">
+              v{getAppVersion().name} (code {getAppVersion().code})
+            </span>
             <span
               className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
                 !cloudEnabled
@@ -1128,6 +1610,7 @@ export function HostPanel({
             { id: 'results', label: `Exam Results (${totalAttempts})`, icon: Award },
             { id: 'exams', label: `Exams & Questions (${exams.length})`, icon: BookOpen },
             { id: 'daily', label: 'Daily Study & Exam', icon: CalendarDays },
+            { id: 'therapy', label: 'Picture Therapy (JFT A2)', icon: ImageIcon },
             {
               id: 'payments',
               label: `Payments${pendingPaymentsCount > 0 ? ` (${pendingPaymentsCount})` : ''}`,
@@ -1310,6 +1793,7 @@ export function HostPanel({
                 stuAttempts.length > 0
                   ? Math.max(...stuAttempts.map((a) => a.totalScore))
                   : null;
+              const isActiveNow = onlineUserIds.has(stu.id);
               return (
                 <div
                   key={stu.id}
@@ -1317,20 +1801,32 @@ export function HostPanel({
                   className="cursor-pointer rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-red-300 hover:shadow-md"
                 >
                   <div className="flex items-start gap-3">
-                    {stu.photoUrl ? (
-                      <img
-                        src={stu.photoUrl}
-                        alt={stu.fullName}
-                        className="h-14 w-12 shrink-0 rounded-lg border border-slate-200 object-cover"
+                    <div className="relative shrink-0">
+                      {stu.photoUrl ? (
+                        <img
+                          src={stu.photoUrl}
+                          alt={stu.fullName}
+                          className="h-14 w-12 rounded-lg border border-slate-200 object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-14 w-12 items-center justify-center rounded-lg bg-slate-100 text-sm font-bold text-slate-500">
+                          {stu.fullName.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <span
+                        className={`absolute -bottom-1 -right-1 h-3.5 w-3.5 rounded-full border-2 border-white ${isActiveNow ? 'bg-emerald-500' : 'bg-red-500'}`}
+                        title={isActiveNow ? 'Active now' : 'Offline'}
                       />
-                    ) : (
-                      <div className="flex h-14 w-12 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-sm font-bold text-slate-500">
-                        {stu.fullName.slice(0, 2).toUpperCase()}
-                      </div>
-                    )}
+                    </div>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-bold text-slate-900">
-                        {stu.fullName}
+                      <div className="flex items-center gap-2">
+                        <div className="truncate text-sm font-bold text-slate-900">
+                          {stu.fullName}
+                        </div>
+                        <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${isActiveNow ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}`}>
+                          <span className={`h-1.5 w-1.5 rounded-full ${isActiveNow ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                          {isActiveNow ? 'Active' : 'Offline'}
+                        </span>
                       </div>
                       <div className="font-mono text-[11px] font-semibold text-red-600">
                         ID: {stu.examineeNumber}
@@ -1363,21 +1859,33 @@ export function HostPanel({
           <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl">
             <div className="flex items-start justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-3">
-                {selectedStudent.photoUrl ? (
-                  <img
-                    src={selectedStudent.photoUrl}
-                    alt={selectedStudent.fullName}
-                    className="h-16 w-14 rounded-lg border border-slate-200 object-cover"
+                <div className="relative">
+                  {selectedStudent.photoUrl ? (
+                    <img
+                      src={selectedStudent.photoUrl}
+                      alt={selectedStudent.fullName}
+                      className="h-16 w-14 rounded-lg border border-slate-200 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-16 w-14 items-center justify-center rounded-lg bg-slate-100 font-bold text-slate-500">
+                      {selectedStudent.fullName.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <span
+                    className={`absolute -bottom-1 -right-1 h-3.5 w-3.5 rounded-full border-2 border-white ${onlineUserIds.has(selectedStudent.id) ? 'bg-emerald-500' : 'bg-red-500'}`}
+                    title={onlineUserIds.has(selectedStudent.id) ? 'Active now' : 'Offline'}
                   />
-                ) : (
-                  <div className="flex h-16 w-14 items-center justify-center rounded-lg bg-slate-100 font-bold text-slate-500">
-                    {selectedStudent.fullName.slice(0, 2).toUpperCase()}
-                  </div>
-                )}
+                </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    {selectedStudent.fullName}
-                  </h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900">
+                      {selectedStudent.fullName}
+                    </h3>
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${onlineUserIds.has(selectedStudent.id) ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${onlineUserIds.has(selectedStudent.id) ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                      {onlineUserIds.has(selectedStudent.id) ? 'Active now' : 'Offline'}
+                    </span>
+                  </div>
                   <div className="font-mono text-xs font-semibold text-red-600">
                     Examinee No: {selectedStudent.examineeNumber}
                   </div>
@@ -2530,6 +3038,7 @@ export function HostPanel({
 
       {/* TAB 5b: DAILY STUDY & DAILY EXAM */}
       {tab === 'daily' && <DailyPanel exams={exams} />}
+      {tab === 'therapy' && <TherapyPanel />}
 
       {/* TAB 6: GROUP CHAT */}
       {tab === 'chat' && (
@@ -2543,7 +3052,26 @@ export function HostPanel({
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs">
             <h3 className="text-sm font-bold text-slate-900">📢 App Update (In-App)</h3>
-            <p className="text-[11px] text-slate-500">Publish a new APK version. Students will see an update message and can download it from inside the app.</p>
+            <p className="text-[11px] text-slate-500">
+              Publish a new APK version. The selected app will show an update message and can
+              download + install it from inside the app.
+            </p>
+            <div className="flex overflow-hidden rounded-xl border border-slate-200">
+              {(['student', 'host'] as const).map((target) => (
+                <button
+                  key={target}
+                  type="button"
+                  onClick={() => setRelTarget(target)}
+                  className={`flex-1 px-3 py-2 text-[11px] font-bold ${
+                    relTarget === target
+                      ? 'bg-red-600 text-white'
+                      : 'bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {target === 'student' ? 'Student App' : 'Host Panel App'}
+                </button>
+              ))}
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="mb-1 block font-semibold text-slate-700">Version code</label>
@@ -2583,11 +3111,15 @@ export function HostPanel({
               Force update (block app until updated)
             </label>
             <button type="button" disabled={publishingRelease} onClick={() => void handlePublishRelease()} className="w-full rounded-xl bg-red-600 px-4 py-2.5 font-bold text-white hover:bg-red-700 disabled:opacity-50">
-              {publishingRelease ? 'Publishing...' : 'Publish Update'}
+              {publishingRelease
+                ? 'Publishing...'
+                : relTarget === 'host'
+                  ? 'Publish Host Update'
+                  : 'Publish Update'}
             </button>
-            {releases.length > 0 && (
+            {relTarget === 'student' && releases.length > 0 && (
               <div className="pt-2 border-t border-slate-100">
-                <div className="mb-1 font-semibold text-slate-700">Recent releases</div>
+                <div className="mb-1 font-semibold text-slate-700">Recent student releases</div>
                 <div className="space-y-1">
                   {releases.slice(0,3).map((r) => (
                     <div key={r.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-2 py-1.5 text-[11px]">

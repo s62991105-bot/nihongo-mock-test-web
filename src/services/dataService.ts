@@ -1051,6 +1051,60 @@ export async function fetchLatestRelease(): Promise<AppRelease | null> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Host Panel releases
+//
+// The host app is published separately from the student app, so it keeps its
+// latest release in a small public JSON document instead of the shared
+// `app_releases` table (which would otherwise mix student and host versions).
+// ---------------------------------------------------------------------------
+
+const HOST_RELEASE_PATH = 'releases/host-latest.json';
+
+export async function fetchLatestHostRelease(): Promise<AppRelease | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isOnline()) return null;
+  try {
+    const { data } = supabase.storage.from('app-apk').getPublicUrl(HOST_RELEASE_PATH);
+    if (!data?.publicUrl) return null;
+    const response = await fetch(`${data.publicUrl}?v=${Date.now()}`, { cache: 'no-store' });
+    if (!response.ok) return null;
+    const row = (await response.json()) as Record<string, unknown>;
+    const release = mapRelease({ ...row, id: String(row.id ?? 'host') });
+    return release.versionCode > 0 && release.apkUrl ? release : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function publishHostRelease(input: {
+  versionCode: number;
+  versionName: string;
+  apkUrl: string;
+  releaseNotes: string;
+  forceUpdate: boolean;
+}): Promise<void> {
+  requireOnline();
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cloud is not configured.');
+  const payload = {
+    id: `host_${Date.now()}`,
+    version_code: input.versionCode,
+    version_name: input.versionName.trim(),
+    apk_url: input.apkUrl.trim(),
+    release_notes: input.releaseNotes.trim(),
+    force_update: input.forceUpdate,
+    published_at: new Date().toISOString(),
+  };
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/octet-stream' });
+  const { error } = await supabase.storage.from('app-apk').upload(HOST_RELEASE_PATH, blob, {
+    contentType: 'application/octet-stream',
+    cacheControl: '30',
+    upsert: true,
+  });
+  if (error) throw new Error(friendlyError(error, 'Could not publish the Host update.'));
+}
+
 /**
  * Uploads an APK to the public "app-apk" storage bucket and returns its public URL.
  * Host/Admin only (enforced by storage policies).

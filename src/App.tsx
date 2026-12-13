@@ -21,6 +21,7 @@ import {
   fetchAllExams,
   fetchAllStudents,
   fetchHostSettings,
+  fetchLatestHostRelease,
   fetchLatestRelease,
   fetchMyAccessibleExamIds,
   getAppVersion,
@@ -61,6 +62,10 @@ import {
   startHostMonitoring,
   subscribeHostEvents,
 } from './services/notifications';
+import {
+  startPresence,
+  stopPresence,
+} from './services/presenceService';
 import type { Exam, ExamAttempt, HostSettings, StudentProfile } from './types/exam';
 import {
   applyWeightedScoring,
@@ -117,13 +122,15 @@ export function App() {
   }, []);
 
   const checkForUpdate = useCallback(async () => {
-    const rel = await fetchLatestRelease().catch(() => null);
+    const rel = await (isHostApp ? fetchLatestHostRelease() : fetchLatestRelease()).catch(
+      () => null
+    );
     if (rel && rel.versionCode > appVersion.code) {
       setLatestRelease(rel);
     } else if (rel) {
       setLatestRelease(null);
     }
-  }, [appVersion.code]);
+  }, [appVersion.code, isHostApp]);
 
   const refreshData = useCallback(async (userOverride?: StudentProfile | null) => {
     const user = userOverride ?? currentUser;
@@ -213,6 +220,22 @@ export function App() {
       window.removeEventListener('offline', handleOffline);
     };
   }, [refreshData, checkForUpdate]);
+
+  // Presence: mark current user as active (green dot) for host view.
+  useEffect(() => {
+    if (!currentUser?.id) {
+      void stopPresence();
+      return;
+    }
+    void startPresence({
+      id: currentUser.id,
+      role: currentUser.role,
+      name: currentUser.fullName,
+    });
+    return () => {
+      void stopPresence();
+    };
+  }, [currentUser?.id, currentUser?.role, currentUser?.fullName]);
 
   // Level group chat notifications (N5 + N4, messages sent by other members)
   useEffect(() => {
@@ -323,7 +346,6 @@ export function App() {
   const cloudEnabled = isCloudModeEnabled();
   const mustUpdate = latestRelease?.forceUpdate && latestRelease.versionCode > appVersion.code;
   const showUpdate =
-    !isHostApp &&
     !!latestRelease &&
     latestRelease.versionCode > appVersion.code &&
     (!dismissedUpdate || mustUpdate);

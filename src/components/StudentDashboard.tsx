@@ -29,6 +29,7 @@ import {
 import { PREMIUM_PRICE_TAKA, type Exam, type ExamAttempt, type StudentProfile } from '../types/exam';
 import { compressImageFile } from '../utils/scoring';
 import { ChatModal } from './ChatView';
+import { PictureTherapyCard } from './PictureTherapy';
 import {
   getChatUnreadTotal,
   subscribeChatUnread,
@@ -519,6 +520,9 @@ export function StudentDashboard({
       )}
 
       {chatOpen && <ChatModal me={student} onClose={() => setChatOpen(false)} />}
+
+      {/* JFT A2 Basic — Picture Therapy */}
+      <PictureTherapyCard />
 
       {/* Daily Study & Daily Exam */}
       <section className="space-y-3">
